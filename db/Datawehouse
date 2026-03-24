@@ -1,0 +1,158 @@
+# BÁO CÁO NHIỆM VỤ 3
+**Xác định cách thức đổ dữ liệu từ IDB vào DW & Sinh dữ liệu demo cho Kho dữ liệu DW**
+
+---
+
+## 1. XÁC ĐỊNH CÁCH THỨC ĐỔ DỮ LIỆU TỪ IDB VÀO DW (QUY TRÌNH ETL)
+
+Quá trình nạp dữ liệu từ Cơ sở dữ liệu tích hợp (IDB) vào Kho dữ liệu (DW) yêu cầu các bước trích xuất (Extract), biến đổi (Transform) và nạp (Load) cụ thể như sau:
+
+### 1.1. Bảng ánh xạ nạp dữ liệu cho các bảng Chiều (Dimension Tables)
+
+| Bảng Đích (DW) | Nguồn dữ liệu (IDB) | Quy tắc biến đổi & Ánh xạ (ETL Logic) |
+| :--- | :--- | :--- |
+| **Dim_ThanhPho** | Bảng `Văn phòng đại diện` | **Mapping 1-1 trực tiếp:**<br>- Mã TP → `MaThanhPho`<br>- Tên TP → `TenThanhPho`<br>- Bang → `Bang`<br>- Địa chỉ → `DiaChi` |
+| **Dim_CuaHang** | Bảng `Cửa hàng` | **Mapping kèm khóa ngoại:**<br>- Mã CH → `MaCH`<br>- SĐT → `SDT`<br>- Mô tả → `MoTa`<br>- Truy xuất Mã Thành phố để làm khóa ngoại `MaThanhPho` (Áp dụng kiến trúc Snowflake). |
+| **Dim_MatHang** | Bảng `Mặt Hàng` | **Mapping 1-1 trực tiếp:** Lấy toàn bộ các thuộc tính hệ thống (Mã, Mô tả, Kích thước, Trọng lượng, Giá) chuyển thẳng sang bảng `Dim_MatHang`. |
+| **Dim_KhachHang** | Bảng `Khách hàng` (Super), `KH Du lịch` (Sub), `KH Bưu điện` (Sub) | **Xử lý Overlap Generalization:**<br>- Sử dụng `LEFT JOIN` từ bảng cha `Khách hàng` với hai bảng con qua khóa `Mã KH`.<br>- Gom chung các thuộc tính *Địa chỉ bưu điện* và *Hướng dẫn viên DL* vào chung 1 bảng.<br>- Khách hàng thuộc loại nào sẽ có giá trị loại đó, loại không thuộc sẽ mang giá trị `NULL`. |
+| **Dim_ThoiGian** | Sinh tự động (Auto-generated) | **Thuật toán Generation:**<br>Chạy kịch bản SQL tự tạo danh sách các mốc thời gian phủ toàn bộ lịch sử giao dịch. Phân rã theo cấp: Ngày → Tháng → Quý → Năm. |
+
+### 1.2. Bảng ánh xạ nạp dữ liệu cho các bảng Sự kiện (Fact Tables)
+
+| Bảng Sự kiện (Fact) | Nguồn dữ liệu (IDB) | Quy tắc Tổng hợp & Nạp dữ liệu (Aggregation & Load) |
+| :--- | :--- | :--- |
+| **Fact_DatHang** | `Đơn đặt hàng`, `Mặt hàng được đặt`, `Khách hàng` | **Tổng hợp giao dịch định kỳ (Tháng):**<br>- Thực hiện `JOIN` 3 bảng nguồn qua Mã Đơn, Mã KH.<br>- Quy đổi thuộc tính `Ngày đặt hàng` thành Tháng/Năm để tra cứu ra `MaThoiGian`.<br>- Áp dụng `GROUP BY` theo: `MaThoiGian`, `Mã KH`, `Mã MH`, `Mã Thành Phố` (đại diện cho KV mua hàng).<br>- **Độ đo (Measure):** Tính tổng `SUM(Số lượng)` và trung bình giá `AVG(Giá đặt)`. Nạp kết quả vào bảng `Fact_DatHang`. |
+| **Fact_TonKho** | Bảng `Mặt hàng_được lưu trữ` | **Cơ chế Snapshot đầu tháng:**<br>- Vào ngày đầu tiên mỗi tháng, hệ thống rà quét bảng nguồn để lấy Số lượng trong kho của từng mặt hàng tại mỗi cửa hàng.<br>- Ánh xạ với `MaThoiGian` của tháng tương ứng và nạp dòng trạng thái đó vào `Fact_TonKho`. |
+
+---
+
+## 2. KỊCH BẢN SQL (CẤU TRÚC VÀ SINH DỮ LIỆU DEMO)
+
+*Dưới đây là kịch bản T-SQL hoàn chỉnh cho việc tạo cấu trúc Data Warehouse và chèn dữ liệu (Mock Data) chuẩn bị cho buổi Demo nghiệm thu.*
+
+```sql
+-- =========================================================================
+-- PHẦN 1: KHỞI TẠO CẤU TRÚC CÁC BẢNG CHIỀU (DIMENSION TABLES)
+-- Thiết kế áp dụng mô hình lai ghép: Star Schema & Snowflake Schema
+-- =========================================================================
+
+-- 1. Tạo Chiều Thời Hệ Thống (Dim_ThoiGian)
+CREATE TABLE Dim_ThoiGian (
+    MaThoiGian INT PRIMARY KEY, -- Cấu trúc: YYYYMM (VD: 202401)
+    Thang INT,
+    Quy INT,
+    Nam INT
+);
+
+-- 2. Tạo Chiều Thành Phố/Văn Phòng (Dim_ThanhPho)
+CREATE TABLE Dim_ThanhPho (
+    MaThanhPho VARCHAR(20) PRIMARY KEY,
+    TenThanhPho NVARCHAR(100),
+    Bang NVARCHAR(100),
+    DiaChi NVARCHAR(200)
+);
+
+-- 3. Tạo Chiều Cửa Hàng (Dim_CuaHang) - Snowflake Dimension nối qua Dim_ThanhPho
+CREATE TABLE Dim_CuaHang (
+    MaCH VARCHAR(20) PRIMARY KEY,
+    SDT VARCHAR(20),
+    MoTa NVARCHAR(255),
+    MaThanhPho VARCHAR(20) FOREIGN KEY REFERENCES Dim_ThanhPho(MaThanhPho)
+);
+
+-- 4. Tạo Chiều Mặt Hàng (Dim_MatHang)
+CREATE TABLE Dim_MatHang (
+    MaMH VARCHAR(20) PRIMARY KEY,
+    MoTa NVARCHAR(255),
+    KichThuoc VARCHAR(50),
+    TrongLuong DECIMAL(10,2),
+    Gia DECIMAL(15,2)
+);
+
+-- 5. Tạo Chiều Khách Hàng (Dim_KhachHang) - Đã hợp nhất thực thể
+CREATE TABLE Dim_KhachHang (
+    MaKH VARCHAR(20) PRIMARY KEY,
+    TenKH NVARCHAR(100),
+    DiaChiBuuDien NVARCHAR(200),
+    HuongDanVienDuLich NVARCHAR(100)
+);
+
+
+-- =========================================================================
+-- PHẦN 2: KHỞI TẠO CÁC BẢNG SỰ KIỆN (FACT TABLES)
+-- Chứa các độ đo kinh doanh phục vụ phân tích OLAP
+-- =========================================================================
+
+-- 1. Bảng Sự Kiện Đặt Hàng (Fact_DatHang)
+CREATE TABLE Fact_DatHang (
+    MaThoiGian INT FOREIGN KEY REFERENCES Dim_ThoiGian(MaThoiGian),
+    MaKH VARCHAR(20) FOREIGN KEY REFERENCES Dim_KhachHang(MaKH),
+    MaMH VARCHAR(20) FOREIGN KEY REFERENCES Dim_MatHang(MaMH),
+    MaThanhPho VARCHAR(20) FOREIGN KEY REFERENCES Dim_ThanhPho(MaThanhPho),
+    SoLuong INT,                -- Độ đo 1: Tổng số lượng mua trong tháng
+    GiaDat DECIMAL(15,2),       -- Độ đo 2: Giá mua trung bình
+    PRIMARY KEY (MaThoiGian, MaKH, MaMH, MaThanhPho)
+);
+
+-- 2. Bảng Sự Kiện Tồn Kho (Fact_TonKho)
+CREATE TABLE Fact_TonKho (
+    MaThoiGian INT FOREIGN KEY REFERENCES Dim_ThoiGian(MaThoiGian),
+    MaMH VARCHAR(20) FOREIGN KEY REFERENCES Dim_MatHang(MaMH),
+    MaCH VARCHAR(20) FOREIGN KEY REFERENCES Dim_CuaHang(MaCH),
+    SoLuongTrongKho INT,        -- Độ đo 1: Tồn kho chốt vào đầu tháng
+    PRIMARY KEY (MaThoiGian, MaMH, MaCH)
+);
+
+
+-- =========================================================================
+-- PHẦN 3: SINH DỮ LIỆU MẪU ĐỂ DEMO (MOCK DATA GENERATION)
+-- Thể hiện chính xác logic ETL với dữ liệu đa dạng.
+-- =========================================================================
+
+-- Nạp dữ liệu Dim_ThoiGian (Demo 3 tháng của Quý 1 năm 2024)
+INSERT INTO Dim_ThoiGian (MaThoiGian, Thang, Quy, Nam) VALUES 
+(202401, 1, 1, 2024),
+(202402, 2, 1, 2024),
+(202403, 3, 1, 2024);
+
+-- Nạp dữ liệu Dim_ThanhPho
+INSERT INTO Dim_ThanhPho (MaThanhPho, TenThanhPho, Bang, DiaChi) VALUES 
+('TP01', N'Hà Nội', N'Miền Bắc', N'Tòa nhà Lotte, Ba Đình'),
+('TP02', N'Đà Nẵng', N'Miền Trung', N'Hải Châu, Đà Nẵng'),
+('TP03', N'TP Hồ Chí Minh', N'Miền Nam', N'Quận 1, TP.HCM');
+
+-- Nạp dữ liệu Dim_CuaHang (Thuộc kiến trúc Snowflake kết nối vào Thành phố)
+INSERT INTO Dim_CuaHang (MaCH, SDT, MoTa, MaThanhPho) VALUES 
+('CH_HN01', '0988111222', N'Cửa hàng Cầu Giấy', 'TP01'),
+('CH_DN01', '0988333444', N'Cửa hàng Nguyễn Văn Linh', 'TP02'),
+('CH_HCM01', '0988555666', N'Cửa hàng Tôn Đức Thắng', 'TP03');
+
+-- Nạp dữ liệu Dim_MatHang
+INSERT INTO Dim_MatHang (MaMH, MoTa, KichThuoc, TrongLuong, Gia) VALUES 
+('MH001', N'Laptop Dell XPS 15', '15 inch', 1.8, 35000000),
+('MH002', N'iPhone 15 Pro Max', '6.7 inch', 0.22, 29000000),
+('MH003', N'Tai nghe AirPods', 'Tiêu chuẩn', 0.05, 4500000);
+
+-- Nạp dữ liệu Dim_KhachHang (Demo rõ kỹ thuật Overlap Generalization)
+INSERT INTO Dim_KhachHang (MaKH, TenKH, DiaChiBuuDien, HuongDanVienDuLich) VALUES 
+('KH001', N'Nguyễn Văn A', N'Tòa nhà A, Hà Nội', NULL),                      -- Chỉ là Khách hàng bưu điện
+('KH002', N'Lê Thị B', NULL, N'Đoàn du lịch Vietravel'),                     -- Chỉ là Khách hàng du lịch
+('KH003', N'Trần Văn C', N'Tòa nhà Bitexco, HCM', N'Đoàn Saigontourist');    -- Vừa là KH bưu điện vừa là KH du lịch (Overlap)
+
+-- Nạp dữ liệu Fact_DatHang (Dữ liệu mua bán tổng hợp theo tháng)
+INSERT INTO Fact_DatHang (MaThoiGian, MaKH, MaMH, MaThanhPho, SoLuong, GiaDat) VALUES 
+(202401, 'KH001', 'MH001', 'TP01', 2, 35000000),  -- T1: KH001 mua 2 cái Laptop tại Hà Nội
+(202401, 'KH002', 'MH002', 'TP02', 1, 29000000),  -- T1: KH002 mua 1 cái iPhone tại Đà Nẵng
+(202402, 'KH003', 'MH003', 'TP03', 5, 4400000),   -- T2: KH003 mua 5 AirPods tại TP HCM
+(202403, 'KH001', 'MH003', 'TP01', 10, 4350000);  -- T3: KH001 quay lại mua 10 AirPods tại Hà Nội
+
+-- Nạp dữ liệu Fact_TonKho (Dữ liệu chốt kho vào đầu mỗi tháng)
+INSERT INTO Fact_TonKho (MaThoiGian, MaMH, MaCH, SoLuongTrongKho) VALUES 
+(202401, 'MH001', 'CH_HN01', 50),
+(202401, 'MH002', 'CH_DN01', 100),
+(202402, 'MH001', 'CH_HN01', 48),  -- Phản ánh biến động: Tôn kho giảm sau khi bán 2 máy trong tháng 1
+(202402, 'MH002', 'CH_DN01', 99),  -- Tồn kho giảm 1
+(202403, 'MH003', 'CH_HCM01', 200);
+```
+
+
