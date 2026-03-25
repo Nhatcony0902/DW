@@ -107,52 +107,112 @@ CREATE TABLE Fact_TonKho (
 -- =========================================================================
 -- PHẦN 3: SINH DỮ LIỆU MẪU ĐỂ DEMO (MOCK DATA GENERATION)
 -- Thể hiện chính xác logic ETL với dữ liệu đa dạng.
+-- Yêu cầu: Các bảng Dimension chứa 100 bản ghi, các bảng Fact chứa 100.000 bản ghi.
 -- =========================================================================
 
--- Nạp dữ liệu Dim_ThoiGian (Demo 3 tháng của Quý 1 năm 2024)
-INSERT INTO Dim_ThoiGian (MaThoiGian, Thang, Quy, Nam) VALUES 
-(202401, 1, 1, 2024),
-(202402, 2, 1, 2024),
-(202403, 3, 1, 2024);
+-- Khai báo biến đếm
+DECLARE @i INT = 1;
 
--- Nạp dữ liệu Dim_ThanhPho
-INSERT INTO Dim_ThanhPho (MaThanhPho, TenThanhPho, Bang, DiaChi) VALUES 
-('TP01', N'Hà Nội', N'Miền Bắc', N'Tòa nhà Lotte, Ba Đình'),
-('TP02', N'Đà Nẵng', N'Miền Trung', N'Hải Châu, Đà Nẵng'),
-('TP03', N'TP Hồ Chí Minh', N'Miền Nam', N'Quận 1, TP.HCM');
+-- 1. Nạp dữ liệu Dim_ThoiGian (100 bản ghi)
+WHILE @i <= 100
+BEGIN
+    INSERT INTO Dim_ThoiGian (MaThoiGian, Thang, Quy, Nam)
+    VALUES (
+        202400 + @i, 
+        ((@i - 1) % 12) + 1, 
+        (((@i - 1) % 12) / 3) + 1, 
+        2024 + ((@i - 1) / 12)
+    );
+    SET @i = @i + 1;
+END
 
--- Nạp dữ liệu Dim_CuaHang (Thuộc kiến trúc Snowflake kết nối vào Thành phố)
-INSERT INTO Dim_CuaHang (MaCH, SDT, MoTa, MaThanhPho) VALUES 
-('CH_HN01', '0988111222', N'Cửa hàng Cầu Giấy', 'TP01'),
-('CH_DN01', '0988333444', N'Cửa hàng Nguyễn Văn Linh', 'TP02'),
-('CH_HCM01', '0988555666', N'Cửa hàng Tôn Đức Thắng', 'TP03');
+-- 2. Nạp dữ liệu Dim_ThanhPho (100 bản ghi)
+SET @i = 1;
+WHILE @i <= 100
+BEGIN
+    INSERT INTO Dim_ThanhPho (MaThanhPho, TenThanhPho, Bang, DiaChi)
+    VALUES (
+        'TP' + RIGHT('000' + CAST(@i AS VARCHAR), 3),
+        N'Thành phố ' + CAST(@i AS NVARCHAR),
+        N'Vùng ' + CAST((@i % 3) + 1 AS NVARCHAR),
+        N'Địa chỉ TP ' + CAST(@i AS NVARCHAR)
+    );
+    SET @i = @i + 1;
+END
 
--- Nạp dữ liệu Dim_MatHang
-INSERT INTO Dim_MatHang (MaMH, MoTa, KichThuoc, TrongLuong, Gia) VALUES 
-('MH001', N'Laptop Dell XPS 15', '15 inch', 1.8, 35000000),
-('MH002', N'iPhone 15 Pro Max', '6.7 inch', 0.22, 29000000),
-('MH003', N'Tai nghe AirPods', 'Tiêu chuẩn', 0.05, 4500000);
+-- 3. Nạp dữ liệu Dim_CuaHang (100 bản ghi)
+SET @i = 1;
+WHILE @i <= 100
+BEGIN
+    INSERT INTO Dim_CuaHang (MaCH, SDT, MoTa, MaThanhPho)
+    VALUES (
+        'CH' + RIGHT('000' + CAST(@i AS VARCHAR), 3),
+        '0900' + RIGHT('000000' + CAST(@i AS VARCHAR), 6),
+        N'Cửa hàng ' + CAST(@i AS NVARCHAR),
+        'TP' + RIGHT('000' + CAST(((@i - 1) % 100) + 1 AS VARCHAR), 3)
+    );
+    SET @i = @i + 1;
+END
 
--- Nạp dữ liệu Dim_KhachHang (Demo rõ kỹ thuật Overlap Generalization)
-INSERT INTO Dim_KhachHang (MaKH, TenKH, DiaChiBuuDien, HuongDanVienDuLich) VALUES 
-('KH001', N'Nguyễn Văn A', N'Tòa nhà A, Hà Nội', NULL),                      -- Chỉ là Khách hàng bưu điện
-('KH002', N'Lê Thị B', NULL, N'Đoàn du lịch Vietravel'),                     -- Chỉ là Khách hàng du lịch
-('KH003', N'Trần Văn C', N'Tòa nhà Bitexco, HCM', N'Đoàn Saigontourist');    -- Vừa là KH bưu điện vừa là KH du lịch (Overlap)
+-- 4. Nạp dữ liệu Dim_MatHang (100 bản ghi)
+SET @i = 1;
+WHILE @i <= 100
+BEGIN
+    INSERT INTO Dim_MatHang (MaMH, MoTa, KichThuoc, TrongLuong, Gia)
+    VALUES (
+        'MH' + RIGHT('000' + CAST(@i AS VARCHAR), 3),
+        N'Mặt hàng ' + CAST(@i AS NVARCHAR),
+        CAST((@i % 5) + 10 AS VARCHAR) + ' inch',
+        (@i % 10) + 1.5,
+        (@i % 50) * 100000 + 500000
+    );
+    SET @i = @i + 1;
+END
 
--- Nạp dữ liệu Fact_DatHang (Dữ liệu mua bán tổng hợp theo tháng)
-INSERT INTO Fact_DatHang (MaThoiGian, MaKH, MaMH, MaThanhPho, SoLuong, GiaDat) VALUES 
-(202401, 'KH001', 'MH001', 'TP01', 2, 35000000),  -- T1: KH001 mua 2 cái Laptop tại Hà Nội
-(202401, 'KH002', 'MH002', 'TP02', 1, 29000000),  -- T1: KH002 mua 1 cái iPhone tại Đà Nẵng
-(202402, 'KH003', 'MH003', 'TP03', 5, 4400000),   -- T2: KH003 mua 5 AirPods tại TP HCM
-(202403, 'KH001', 'MH003', 'TP01', 10, 4350000);  -- T3: KH001 quay lại mua 10 AirPods tại Hà Nội
+-- 5. Nạp dữ liệu Dim_KhachHang (100 bản ghi)
+SET @i = 1;
+WHILE @i <= 100
+BEGIN
+    INSERT INTO Dim_KhachHang (MaKH, TenKH, DiaChiBuuDien, HuongDanVienDuLich)
+    VALUES (
+        'KH' + RIGHT('000' + CAST(@i AS VARCHAR), 3),
+        N'Khách hàng ' + CAST(@i AS NVARCHAR),
+        CASE WHEN @i % 2 = 0 THEN N'Địa chỉ bưu điện ' + CAST(@i AS NVARCHAR) ELSE NULL END,
+        CASE WHEN @i % 3 = 0 THEN N'HDV ' + CAST(@i AS NVARCHAR) ELSE NULL END
+    );
+    SET @i = @i + 1;
+END
 
--- Nạp dữ liệu Fact_TonKho (Dữ liệu chốt kho vào đầu mỗi tháng)
-INSERT INTO Fact_TonKho (MaThoiGian, MaMH, MaCH, SoLuongTrongKho) VALUES 
-(202401, 'MH001', 'CH_HN01', 50),
-(202401, 'MH002', 'CH_DN01', 100),
-(202402, 'MH001', 'CH_HN01', 48),  -- Phản ánh biến động: Tôn kho giảm sau khi bán 2 máy trong tháng 1
-(202402, 'MH002', 'CH_DN01', 99),  -- Tồn kho giảm 1
-(202403, 'MH003', 'CH_HCM01', 200);
+-- 6. Nạp dữ liệu Fact_DatHang (100.000 bản ghi)
+-- Sử dụng CTE để sinh mảng dữ liệu lớn với hiệu suất cao
+;WITH N1(C) AS (SELECT 1 FROM (VALUES (1),(1),(1),(1),(1),(1),(1),(1),(1),(1)) AS V(X)),
+N2(C) AS (SELECT 1 FROM N1 AS A CROSS JOIN N1 AS B), 
+N3(C) AS (SELECT 1 FROM N2 AS A CROSS JOIN N2 AS B),
+N4(C) AS (SELECT 1 FROM N3 AS A CROSS JOIN N2 AS B),
+Nums(RowNumber) AS (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) FROM N4)
+INSERT INTO Fact_DatHang (MaThoiGian, MaKH, MaMH, MaThanhPho, SoLuong, GiaDat)
+SELECT TOP 100000
+    202400 + (((RowNumber - 1) % 100) + 1), 
+    'KH' + RIGHT('000' + CAST(((((RowNumber - 1) / 100) % 100) + 1) AS VARCHAR), 3),
+    'MH' + RIGHT('000' + CAST(((((RowNumber - 1) / 10000) % 10) + 1) AS VARCHAR), 3),
+    'TP' + RIGHT('000' + CAST(((((RowNumber - 1) / 100000) % 10) + 1) AS VARCHAR), 3),
+    (RowNumber % 10) + 1,
+    ((RowNumber % 50) + 1) * 100000
+FROM Nums;
+
+-- 7. Nạp dữ liệu Fact_TonKho (100.000 bản ghi)
+;WITH N1(C) AS (SELECT 1 FROM (VALUES (1),(1),(1),(1),(1),(1),(1),(1),(1),(1)) AS V(X)),
+N2(C) AS (SELECT 1 FROM N1 AS A CROSS JOIN N1 AS B), 
+N3(C) AS (SELECT 1 FROM N2 AS A CROSS JOIN N2 AS B),
+N4(C) AS (SELECT 1 FROM N3 AS A CROSS JOIN N2 AS B),
+Nums(RowNumber) AS (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) FROM N4)
+INSERT INTO Fact_TonKho (MaThoiGian, MaMH, MaCH, SoLuongTrongKho)
+SELECT TOP 100000
+    202400 + (((RowNumber - 1) % 100) + 1),
+    'MH' + RIGHT('000' + CAST(((((RowNumber - 1) / 100) % 100) + 1) AS VARCHAR), 3),
+    'CH' + RIGHT('000' + CAST(((((RowNumber - 1) / 10000) % 10) + 1) AS VARCHAR), 3),
+    (RowNumber % 500) + 10
+FROM Nums;
 ```
 
 
