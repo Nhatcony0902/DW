@@ -11,7 +11,8 @@ Quá trình nạp dữ liệu từ Cơ sở dữ liệu tích hợp (IDB) vào K
 
 | Bảng Đích (DW) | Nguồn dữ liệu (IDB) | Quy tắc biến đổi & Ánh xạ (ETL Logic) |
 | :--- | :--- | :--- |
-| **Dim_ThanhPho** | Bảng `VanPhongDaiDien` | **Mapping 1-1 trực tiếp:**<br>- MaThanhPho → `MaThanhPho`<br>- TenThanhPho → `TenThanhPho`<br>- Bang → `Bang` |
+| **Dim_ThanhPho** | `VanPhongDaiDien` + `KhachHang` | **Lấy duy nhất (UNION):**<br>- Trích xuất `MaThanhPho, TenThanhPho, Bang` từ cả 2 bảng nguồn để đảm cả các thành phố không có văn phòng vẫn được ghi nhận. |
+
 | **Dim_CuaHang** | Bảng `CuaHang` | **Mapping kèm khóa ngoại:**<br>- MaCH → `MaCH`<br>- SDT → `SDT`<br>- MoTa → `MoTa`<br>- MaThanhPho → `MaThanhPho` (Snowflake) |
 | **Dim_MatHang** | Bảng `MatHang` | **Mapping 1-1 trực tiếp:** Lấy toàn bộ thuộc tính (MaMH, MoTa, KichThuoc, TrongLuong, Gia) |
 | **Dim_KhachHang** | `KhachHang` + `KhachHangDuLich` + `KhachHangBuuDien` | **Xử lý Overlap Generalization:**<br>- LEFT JOIN 3 bảng qua MaKH<br>- NULL nếu KH không thuộc loại đó |
@@ -100,7 +101,9 @@ GO
 CREATE TABLE KhachHang (
     MaKH                INT PRIMARY KEY,
     TenKH               NVARCHAR(100) NOT NULL,
-    MaThanhPho          INT FOREIGN KEY REFERENCES VanPhongDaiDien(MaThanhPho),
+    MaThanhPho          INT, -- Mã thành phố
+    TenThanhPho         NVARCHAR(100), -- Tên thành phố (cho phép cả thành phố không có văn phòng)
+    Bang                NVARCHAR(100),
     NgayDatHangDauTien  DATE
 );
 GO
@@ -163,7 +166,7 @@ DECLARE @i INT;
 -- 2.1. Nạp VanPhongDaiDien (100 bản ghi - đại diện 100 thành phố)
 -- -----------------------------------------------------------------------
 SET @i = 1;
-WHILE @i <= 100
+WHILE @i <= 80  -- Chỉ 80 thành phố đầu tiên có văn phòng đại diện
 BEGIN
     INSERT INTO VanPhongDaiDien (MaThanhPho, TenThanhPho, DiaChi, Bang, NgayThanhLapVanPhong)
     VALUES (
@@ -220,11 +223,13 @@ GO
 DECLARE @i INT = 1;
 WHILE @i <= 100
 BEGIN
-    INSERT INTO KhachHang (MaKH, TenKH, MaThanhPho, NgayDatHangDauTien)
+    INSERT INTO KhachHang (MaKH, TenKH, MaThanhPho, TenThanhPho, Bang, NgayDatHangDauTien)
     VALUES (
         @i,
         N'Khách hàng ' + CAST(@i AS NVARCHAR),
-        (@i % 100) + 1,  -- thuộc 1 trong 100 thành phố
+        (@i % 100) + 1,  -- Quay vòng thành phố từ 1 đến 100
+        N'Thành phố ' + CAST(((@i % 100) + 1) AS NVARCHAR), -- Tên thành phố
+        N'Vùng ' + CAST((((@i % 100) + 1) % 5) + 1 AS NVARCHAR), -- Bang/Vùng
         DATEADD(DAY, -(@i * 10), '2023-01-01')
     );
     SET @i = @i + 1;
@@ -458,15 +463,13 @@ END
 GO
 
 -- -----------------------------------------------------------------------
--- ETL 4.2: Nạp Dim_ThanhPho (Extract từ IDB.VanPhongDaiDien)
--- Transform: chỉ lấy MaThanhPho, TenThanhPho, Bang (bỏ DiaChi, NgayThanhLap)
+-- ETL 4.2: Nạp Dim_ThanhPho (Gộp dữ liệu từ VanPhongDaiDien và KhachHang)
+-- Transform: UNION gom tất cả thành phố, đảm bảo không bỏ sót nơi có khách mà ko có văn phòng
 -- -----------------------------------------------------------------------
 INSERT INTO DW.dbo.Dim_ThanhPho (MaThanhPho, TenThanhPho, Bang)
-SELECT
-    MaThanhPho,
-    TenThanhPho,
-    Bang
-FROM IDB.dbo.VanPhongDaiDien;
+SELECT MaThanhPho, TenThanhPho, Bang FROM IDB.dbo.VanPhongDaiDien
+UNION -- Toán tử UNION giúp loại bỏ trùng lặp và gộp 2 nguồn
+SELECT MaThanhPho, TenThanhPho, Bang FROM IDB.dbo.KhachHang;
 GO
 
 -- -----------------------------------------------------------------------
@@ -507,10 +510,10 @@ INSERT INTO DW.dbo.Dim_KhachHang (MaKH, TenKH, DiaChiBuuDien, HuongDanVienDuLich
 SELECT
     kh.MaKH,
     kh.TenKH,
-    bd.DiaChiBuuDien,           -- NULL nếu KH không có trong KhachHangBuuDien
-    dl.HuongDanVienDuLich,      -- NULL nếu KH không có trong KhachHangDuLich
-    kh.MaThanhPho
-FROM IDB.dbo.KhachHang      kh
+    bd.DiaChiBuuDien,
+    dl.HuongDanVienDuLich,
+    kh.MaThanhPho -- MaThanhPho tham chiếu đến Dim_ThanhPho (đã có đủ 100 TP)
+FROM IDB.dbo.KhachHang kh
 LEFT JOIN IDB.dbo.KhachHangBuuDien bd ON bd.MaKH = kh.MaKH
 LEFT JOIN IDB.dbo.KhachHangDuLich  dl ON dl.MaKH = kh.MaKH;
 GO
