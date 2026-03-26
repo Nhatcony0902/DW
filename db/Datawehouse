@@ -11,208 +11,577 @@ Quá trình nạp dữ liệu từ Cơ sở dữ liệu tích hợp (IDB) vào K
 
 | Bảng Đích (DW) | Nguồn dữ liệu (IDB) | Quy tắc biến đổi & Ánh xạ (ETL Logic) |
 | :--- | :--- | :--- |
-| **Dim_ThanhPho** | Bảng `Văn phòng đại diện` | **Mapping 1-1 trực tiếp:**<br>- Mã TP → `MaThanhPho`<br>- Tên TP → `TenThanhPho`<br>- Bang → `Bang`<br>- Địa chỉ → `DiaChi` |
-| **Dim_CuaHang** | Bảng `Cửa hàng` | **Mapping kèm khóa ngoại:**<br>- Mã CH → `MaCH`<br>- SĐT → `SDT`<br>- Mô tả → `MoTa`<br>- Truy xuất Mã Thành phố để làm khóa ngoại `MaThanhPho` (Áp dụng kiến trúc Snowflake). |
-| **Dim_MatHang** | Bảng `Mặt Hàng` | **Mapping 1-1 trực tiếp:** Lấy toàn bộ các thuộc tính hệ thống (Mã, Mô tả, Kích thước, Trọng lượng, Giá) chuyển thẳng sang bảng `Dim_MatHang`. |
-| **Dim_KhachHang** | Bảng `Khách hàng` (Super), `KH Du lịch` (Sub), `KH Bưu điện` (Sub) | **Xử lý Overlap Generalization:**<br>- Sử dụng `LEFT JOIN` từ bảng cha `Khách hàng` với hai bảng con qua khóa `Mã KH`.<br>- Gom chung các thuộc tính *Địa chỉ bưu điện* và *Hướng dẫn viên DL* vào chung 1 bảng.<br>- Khách hàng thuộc loại nào sẽ có giá trị loại đó, loại không thuộc sẽ mang giá trị `NULL`. |
-| **Dim_ThoiGian** | Sinh tự động (Auto-generated) | **Thuật toán Generation:**<br>Chạy kịch bản SQL tự tạo danh sách các mốc thời gian phủ toàn bộ lịch sử giao dịch. Phân rã theo cấp: Ngày → Tháng → Quý → Năm. |
+| **Dim_ThanhPho** | Bảng `VanPhongDaiDien` | **Mapping 1-1 trực tiếp:**<br>- MaThanhPho → `MaThanhPho`<br>- TenThanhPho → `TenThanhPho`<br>- Bang → `Bang` |
+| **Dim_CuaHang** | Bảng `CuaHang` | **Mapping kèm khóa ngoại:**<br>- MaCH → `MaCH`<br>- SDT → `SDT`<br>- MoTa → `MoTa`<br>- MaThanhPho → `MaThanhPho` (Snowflake) |
+| **Dim_MatHang** | Bảng `MatHang` | **Mapping 1-1 trực tiếp:** Lấy toàn bộ thuộc tính (MaMH, MoTa, KichThuoc, TrongLuong, Gia) |
+| **Dim_KhachHang** | `KhachHang` + `KhachHangDuLich` + `KhachHangBuuDien` | **Xử lý Overlap Generalization:**<br>- LEFT JOIN 3 bảng qua MaKH<br>- NULL nếu KH không thuộc loại đó |
+| **Dim_ThoiGian** | Sinh tự động | Phân rã theo: Tháng → Quý → Năm |
 
 ### 1.2. Bảng ánh xạ nạp dữ liệu cho các bảng Sự kiện (Fact Tables)
 
 | Bảng Sự kiện (Fact) | Nguồn dữ liệu (IDB) | Quy tắc Tổng hợp & Nạp dữ liệu (Aggregation & Load) |
 | :--- | :--- | :--- |
-| **Fact_DatHang** | `Đơn đặt hàng`, `Mặt hàng được đặt`, `Khách hàng` | **Tổng hợp giao dịch định kỳ (Tháng):**<br>- Thực hiện `JOIN` 3 bảng nguồn qua Mã Đơn, Mã KH.<br>- Quy đổi thuộc tính `Ngày đặt hàng` thành Tháng/Năm để tra cứu ra `MaThoiGian`.<br>- Áp dụng `GROUP BY` theo: `MaThoiGian`, `Mã KH`, `Mã MH`, `Mã Thành Phố` (đại diện cho KV mua hàng).<br>- **Độ đo (Measure):** Tính tổng `SUM(Số lượng)` và trung bình giá `AVG(Giá đặt)`. Nạp kết quả vào bảng `Fact_DatHang`. |
-| **Fact_TonKho** | Bảng `Mặt hàng_được lưu trữ` | **Cơ chế Snapshot đầu tháng:**<br>- Vào ngày đầu tiên mỗi tháng, hệ thống rà quét bảng nguồn để lấy Số lượng trong kho của từng mặt hàng tại mỗi cửa hàng.<br>- Ánh xạ với `MaThoiGian` của tháng tương ứng và nạp dòng trạng thái đó vào `Fact_TonKho`. |
+| **Fact_BanHang** | `DonDatHang`, `MatHangDuocDat`, `KhachHang` | **Tổng hợp theo Tháng:**<br>- JOIN 3 bảng qua MaDon, MaKH<br>- Quy đổi NgayDatHang → Tháng/Năm → MaThoiGian<br>- GROUP BY MaThoiGian, MaKH, MaMH<br>- SUM(SoLuongDat) → SoLuong<br>- SUM(SoLuongDat * GiaDat) → TongThanhToan |
+| **Fact_TonKho** | Bảng `MatHangDuocLuuTru` | **Snapshot đầu tháng:**<br>- Lấy NgayCapNhatTonKho → MaThoiGian<br>- GROUP BY MaThoiGian, MaMH, MaCH<br>- Lấy SoLuongTrongKho mới nhất trong tháng |
 
 ---
 
-## 2. KỊCH BẢN SQL (CẤU TRÚC VÀ SINH DỮ LIỆU DEMO)
+## 2. KỊCH BẢN SQL HOÀN CHỈNH
 
-*Dưới đây là kịch bản T-SQL hoàn chỉnh cho việc tạo cấu trúc Data Warehouse và chèn dữ liệu (Mock Data) chuẩn bị cho buổi Demo nghiệm thu.*
+*Kịch bản T-SQL thực hiện đúng luồng: Tạo IDB → Sinh dữ liệu vào IDB → ETL từ IDB sang DW*
 
 ```sql
 -- =========================================================================
--- PHẦN 1: KHỞI TẠO CẤU TRÚC CÁC BẢNG CHIỀU (DIMENSION TABLES)
--- Thiết kế áp dụng mô hình lai ghép: Star Schema & Snowflake Schema
+-- PHẦN 0: TẠO VÀ THIẾT LẬP CƠ SỞ DỮ LIỆU
 -- =========================================================================
+-- Tạo IDB (Cơ sở dữ liệu tích hợp nguồn)
+IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = 'IDB')
+    CREATE DATABASE IDB;
+GO
 
--- 1. Tạo Chiều Thời Hệ Thống (Dim_ThoiGian)
+-- Tạo DW (Kho dữ liệu)
+IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = 'DW')
+    CREATE DATABASE DW;
+GO
+
+
+-- =========================================================================
+-- PHẦN 1: TẠO CẤU TRÚC BẢNG TRONG IDB (Integrated DataBase)
+-- =========================================================================
+USE IDB;
+GO
+
+-- Xóa bảng cũ nếu tồn tại (theo đúng thứ tự phụ thuộc khóa ngoại)
+IF OBJECT_ID('MatHangDuocDat', 'U') IS NOT NULL DROP TABLE MatHangDuocDat;
+IF OBJECT_ID('MatHangDuocLuuTru', 'U') IS NOT NULL DROP TABLE MatHangDuocLuuTru;
+IF OBJECT_ID('DonDatHang', 'U') IS NOT NULL DROP TABLE DonDatHang;
+IF OBJECT_ID('KhachHangDuLich', 'U') IS NOT NULL DROP TABLE KhachHangDuLich;
+IF OBJECT_ID('KhachHangBuuDien', 'U') IS NOT NULL DROP TABLE KhachHangBuuDien;
+IF OBJECT_ID('KhachHang', 'U') IS NOT NULL DROP TABLE KhachHang;
+IF OBJECT_ID('MatHang', 'U') IS NOT NULL DROP TABLE MatHang;
+IF OBJECT_ID('CuaHang', 'U') IS NOT NULL DROP TABLE CuaHang;
+IF OBJECT_ID('VanPhongDaiDien', 'U') IS NOT NULL DROP TABLE VanPhongDaiDien;
+GO
+
+-- Bảng VanPhongDaiDien (từ DB2)
+-- MaThanhPho đóng vai trò khóa chính (mỗi VP đại diện cho 1 thành phố)
+CREATE TABLE VanPhongDaiDien (
+    MaThanhPho  INT PRIMARY KEY,
+    TenThanhPho NVARCHAR(100) NOT NULL,
+    DiaChi      NVARCHAR(255),
+    Bang        NVARCHAR(100),
+    NgayThanhLapVanPhong DATE
+);
+GO
+
+-- Bảng CuaHang (từ DB2)
+CREATE TABLE CuaHang (
+    MaCH            INT PRIMARY KEY,
+    SDT             VARCHAR(15),
+    MoTa            NVARCHAR(255),
+    MaThanhPho      INT NOT NULL FOREIGN KEY REFERENCES VanPhongDaiDien(MaThanhPho),
+    NgayKhaiTruong  DATE
+);
+GO
+
+-- Bảng MatHang (từ DB2)
+CREATE TABLE MatHang (
+    MaMH        INT PRIMARY KEY,
+    MoTa        NVARCHAR(255),
+    KichThuoc   NVARCHAR(50),
+    TrongLuong  DECIMAL(10,2),
+    Gia         DECIMAL(15,2),
+    NgayBatDauBan DATE
+);
+GO
+
+-- Bảng KhachHang - Super-class (từ DB1)
+-- Chứa các thuộc tính chung của tất cả khách hàng
+CREATE TABLE KhachHang (
+    MaKH                INT PRIMARY KEY,
+    TenKH               NVARCHAR(100) NOT NULL,
+    MaThanhPho          INT FOREIGN KEY REFERENCES VanPhongDaiDien(MaThanhPho),
+    NgayDatHangDauTien  DATE
+);
+GO
+
+-- Bảng KhachHangDuLich - Sub-class (từ DB1)
+-- Overlap Generalization: một KH có thể vừa là KH du lịch vừa là KH bưu điện
+CREATE TABLE KhachHangDuLich (
+    MaKH                INT PRIMARY KEY FOREIGN KEY REFERENCES KhachHang(MaKH),
+    HuongDanVienDuLich  NVARCHAR(100)
+);
+GO
+
+-- Bảng KhachHangBuuDien - Sub-class (từ DB1)
+CREATE TABLE KhachHangBuuDien (
+    MaKH            INT PRIMARY KEY FOREIGN KEY REFERENCES KhachHang(MaKH),
+    DiaChiBuuDien   NVARCHAR(255)
+);
+GO
+
+-- Bảng DonDatHang (từ DB2)
+CREATE TABLE DonDatHang (
+    MaDon       INT PRIMARY KEY,
+    MaKH        INT NOT NULL FOREIGN KEY REFERENCES KhachHang(MaKH),
+    NgayDatHang DATE NOT NULL
+);
+GO
+
+-- Bảng MatHangDuocDat - Quan hệ N-N giữa DonDatHang và MatHang (từ DB2)
+CREATE TABLE MatHangDuocDat (
+    MaMH        INT NOT NULL FOREIGN KEY REFERENCES MatHang(MaMH),
+    MaDon       INT NOT NULL FOREIGN KEY REFERENCES DonDatHang(MaDon),
+    SoLuongDat  INT NOT NULL,
+    GiaDat      DECIMAL(15,2) NOT NULL,
+    PRIMARY KEY (MaMH, MaDon)
+);
+GO
+
+-- Bảng MatHangDuocLuuTru - Quan hệ N-N giữa MatHang và CuaHang (từ DB2)
+CREATE TABLE MatHangDuocLuuTru (
+    MaMH                INT NOT NULL FOREIGN KEY REFERENCES MatHang(MaMH),
+    MaCuaHang           INT NOT NULL FOREIGN KEY REFERENCES CuaHang(MaCH),
+    SoLuongTrongKho     INT NOT NULL DEFAULT 0,
+    NgayCapNhatTonKho   DATE NOT NULL,
+    PRIMARY KEY (MaMH, MaCuaHang, NgayCapNhatTonKho)
+);
+GO
+
+
+-- =========================================================================
+-- PHẦN 2: SINH DỮ LIỆU MẪU VÀO IDB
+-- Yêu cầu: >= 100 bản ghi mỗi bảng dimension nguồn
+--          Đủ dữ liệu để ETL ra >= 100.000 bản ghi ở Fact tables
+-- =========================================================================
+USE IDB;
+GO
+
+DECLARE @i INT;
+
+-- -----------------------------------------------------------------------
+-- 2.1. Nạp VanPhongDaiDien (100 bản ghi - đại diện 100 thành phố)
+-- -----------------------------------------------------------------------
+SET @i = 1;
+WHILE @i <= 100
+BEGIN
+    INSERT INTO VanPhongDaiDien (MaThanhPho, TenThanhPho, DiaChi, Bang, NgayThanhLapVanPhong)
+    VALUES (
+        @i,
+        N'Thành phố ' + CAST(@i AS NVARCHAR),
+        N'Số ' + CAST(@i * 10 AS NVARCHAR) + N' Đường Lê Lợi',
+        N'Vùng ' + CAST((@i % 5) + 1 AS NVARCHAR),
+        DATEADD(DAY, -(@i * 30), '2020-01-01')
+    );
+    SET @i = @i + 1;
+END
+GO
+
+-- -----------------------------------------------------------------------
+-- 2.2. Nạp CuaHang (100 bản ghi, mỗi thành phố có 1 cửa hàng)
+-- -----------------------------------------------------------------------
+DECLARE @i INT = 1;
+WHILE @i <= 100
+BEGIN
+    INSERT INTO CuaHang (MaCH, SDT, MoTa, MaThanhPho, NgayKhaiTruong)
+    VALUES (
+        @i,
+        '090' + RIGHT('0000000' + CAST(@i AS VARCHAR), 7),
+        N'Cửa hàng chi nhánh số ' + CAST(@i AS NVARCHAR),
+        @i,  -- mỗi cửa hàng thuộc thành phố tương ứng
+        DATEADD(DAY, -(@i * 20), '2021-06-01')
+    );
+    SET @i = @i + 1;
+END
+GO
+
+-- -----------------------------------------------------------------------
+-- 2.3. Nạp MatHang (100 bản ghi)
+-- -----------------------------------------------------------------------
+DECLARE @i INT = 1;
+WHILE @i <= 100
+BEGIN
+    INSERT INTO MatHang (MaMH, MoTa, KichThuoc, TrongLuong, Gia, NgayBatDauBan)
+    VALUES (
+        @i,
+        N'Mặt hàng ' + CAST(@i AS NVARCHAR),
+        CAST((@i % 5) + 10 AS NVARCHAR) + ' cm',
+        CAST((@i % 10) AS DECIMAL(10,2)) + 0.5,
+        CAST(((@i % 50) + 1) * 100000 AS DECIMAL(15,2)),
+        DATEADD(DAY, -(@i * 15), '2022-01-01')
+    );
+    SET @i = @i + 1;
+END
+GO
+
+-- -----------------------------------------------------------------------
+-- 2.4. Nạp KhachHang (100 bản ghi - Super-class)
+-- -----------------------------------------------------------------------
+DECLARE @i INT = 1;
+WHILE @i <= 100
+BEGIN
+    INSERT INTO KhachHang (MaKH, TenKH, MaThanhPho, NgayDatHangDauTien)
+    VALUES (
+        @i,
+        N'Khách hàng ' + CAST(@i AS NVARCHAR),
+        (@i % 100) + 1,  -- thuộc 1 trong 100 thành phố
+        DATEADD(DAY, -(@i * 10), '2023-01-01')
+    );
+    SET @i = @i + 1;
+END
+GO
+
+-- -----------------------------------------------------------------------
+-- 2.5. Nạp KhachHangDuLich (Sub-class - các KH lẻ: MaKH 1,3,5,...,99)
+-- Overlap: KH 3,9,15,... sẽ đồng thời có cả trong KhachHangBuuDien
+-- -----------------------------------------------------------------------
+DECLARE @i INT = 1;
+WHILE @i <= 100
+BEGIN
+    IF @i % 2 = 1  -- KH lẻ là KH du lịch
+    BEGIN
+        INSERT INTO KhachHangDuLich (MaKH, HuongDanVienDuLich)
+        VALUES (
+            @i,
+            N'HDV Tour ' + CAST(@i AS NVARCHAR)
+        );
+    END
+    SET @i = @i + 1;
+END
+GO
+
+-- -----------------------------------------------------------------------
+-- 2.6. Nạp KhachHangBuuDien (Sub-class - các KH chẵn: 2,4,6,...,100)
+-- Và một số KH lẻ chia hết cho 3 (Overlap: vừa du lịch vừa bưu điện)
+-- -----------------------------------------------------------------------
+DECLARE @i INT = 1;
+WHILE @i <= 100
+BEGIN
+    IF @i % 2 = 0 OR @i % 3 = 0  -- KH chẵn HOẶC chia hết cho 3
+    BEGIN
+        IF NOT EXISTS (SELECT 1 FROM KhachHangBuuDien WHERE MaKH = @i)
+        BEGIN
+            INSERT INTO KhachHangBuuDien (MaKH, DiaChiBuuDien)
+            VALUES (
+                @i,
+                N'Số ' + CAST(@i * 5 AS NVARCHAR) + N' Đường Trần Hưng Đạo, TP ' + CAST((@i % 10) + 1 AS NVARCHAR)
+            );
+        END
+    END
+    SET @i = @i + 1;
+END
+GO
+
+-- -----------------------------------------------------------------------
+-- 2.7. Nạp DonDatHang (1.000 đơn hàng từ 100 KH trong 3 năm 2022-2024)
+-- -----------------------------------------------------------------------
+DECLARE @i INT = 1;
+WHILE @i <= 1000
+BEGIN
+    INSERT INTO DonDatHang (MaDon, MaKH, NgayDatHang)
+    VALUES (
+        @i,
+        ((@i - 1) % 100) + 1,                          -- 100 KH, mỗi KH có ~10 đơn
+        DATEADD(DAY, ((@i - 1) * 1), '2022-01-01')     -- trải đều từ 01/01/2022
+    );
+    SET @i = @i + 1;
+END
+GO
+
+-- -----------------------------------------------------------------------
+-- 2.8. Nạp MatHangDuocDat (100.000 bản ghi - chi tiết đơn hàng)
+-- Mỗi đơn hàng chứa trung bình 100 dòng mặt hàng (1000 đơn x 100 mặt hàng)
+-- -----------------------------------------------------------------------
+;WITH
+N1(C) AS (SELECT 1 FROM (VALUES (1),(1),(1),(1),(1),(1),(1),(1),(1),(1)) AS V(X)),
+N2(C) AS (SELECT 1 FROM N1 A CROSS JOIN N1 B),
+N3(C) AS (SELECT 1 FROM N2 A CROSS JOIN N2 B),
+N4(C) AS (SELECT 1 FROM N3 A CROSS JOIN N2 B),
+Nums(RowNum) AS (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) FROM N4)
+INSERT INTO MatHangDuocDat (MaMH, MaDon, SoLuongDat, GiaDat)
+SELECT TOP 100000
+    -- MaMH: tuần hoàn từ 1 đến 100
+    ((RowNum - 1) % 100) + 1                            AS MaMH,
+    -- MaDon: mỗi 100 dòng thuộc 1 đơn, tuần hoàn 1000 đơn
+    (((RowNum - 1) / 100) % 1000) + 1                   AS MaDon,
+    -- SoLuongDat: ngẫu nhiên từ 1 đến 10
+    (RowNum % 10) + 1                                   AS SoLuongDat,
+    -- GiaDat: dựa theo giá mặt hàng (có thể biến động ±10%)
+    CAST(((((RowNum - 1) % 100) + 1) % 50 + 1) * 100000 * (0.9 + (RowNum % 3) * 0.1) AS DECIMAL(15,2)) AS GiaDat
+FROM Nums;
+GO
+
+-- -----------------------------------------------------------------------
+-- 2.9. Nạp MatHangDuocLuuTru (100.000 bản ghi - lịch sử tồn kho hàng tháng)
+-- 100 mặt hàng x 100 cửa hàng x 10 tháng = 100.000 bản ghi snapshot
+-- -----------------------------------------------------------------------
+DECLARE @i INT = 1;
+DECLARE @maMH INT, @maCH INT, @thang INT;
+DECLARE @ngayDau DATE;
+
+WHILE @i <= 100000
+BEGIN
+    SET @maMH  = ((@i - 1) % 100) + 1;
+    SET @maCH  = (((@i - 1) / 100) % 100) + 1;
+    SET @thang = ((@i - 1) / 10000) + 1;  -- 10 tháng: từ 1 đến 10
+    SET @ngayDau = DATEADD(MONTH, @thang - 1, '2024-01-01');  -- ngày đầu tháng
+
+    INSERT INTO MatHangDuocLuuTru (MaMH, MaCuaHang, SoLuongTrongKho, NgayCapNhatTonKho)
+    VALUES (
+        @maMH,
+        @maCH,
+        (@i % 500) + 10,   -- tồn kho từ 10 đến 509
+        @ngayDau
+    );
+    SET @i = @i + 1;
+END
+GO
+
+
+-- =========================================================================
+-- PHẦN 3: TẠO CẤU TRÚC KHO DỮ LIỆU (DW)
+-- Thiết kế: Star Schema + Snowflake Schema (chiều địa lý)
+-- =========================================================================
+USE DW;
+GO
+
+-- Xóa bảng cũ theo đúng thứ tự
+IF OBJECT_ID('Fact_BanHang', 'U') IS NOT NULL DROP TABLE Fact_BanHang;
+IF OBJECT_ID('Fact_TonKho', 'U') IS NOT NULL DROP TABLE Fact_TonKho;
+IF OBJECT_ID('Dim_KhachHang', 'U') IS NOT NULL DROP TABLE Dim_KhachHang;
+IF OBJECT_ID('Dim_MatHang', 'U') IS NOT NULL DROP TABLE Dim_MatHang;
+IF OBJECT_ID('Dim_CuaHang', 'U') IS NOT NULL DROP TABLE Dim_CuaHang;
+IF OBJECT_ID('Dim_ThanhPho', 'U') IS NOT NULL DROP TABLE Dim_ThanhPho;
+IF OBJECT_ID('Dim_ThoiGian', 'U') IS NOT NULL DROP TABLE Dim_ThoiGian;
+GO
+
+-- Chiều Thời Gian
 CREATE TABLE Dim_ThoiGian (
-    MaThoiGian INT PRIMARY KEY, -- Cấu trúc: YYYYMM (VD: 202401)
-    Thang INT,
-    Quy INT,
-    Nam INT
+    MaThoiGian  INT PRIMARY KEY,   -- Dạng YYYYMM, VD: 202401
+    Thang       INT NOT NULL,
+    Quy         INT NOT NULL,
+    Nam         INT NOT NULL
 );
+GO
 
--- 2. Tạo Chiều Thành Phố/Văn Phòng (Dim_ThanhPho)
+-- Chiều Thành Phố (Snowflake - nối từ Dim_CuaHang)
 CREATE TABLE Dim_ThanhPho (
-    MaThanhPho VARCHAR(20) PRIMARY KEY,
+    MaThanhPho  INT PRIMARY KEY,
     TenThanhPho NVARCHAR(100),
-    Bang NVARCHAR(100),
-    DiaChi NVARCHAR(200)
+    Bang        NVARCHAR(100)
 );
+GO
 
--- 3. Tạo Chiều Cửa Hàng (Dim_CuaHang) - Snowflake Dimension nối qua Dim_ThanhPho
+-- Chiều Cửa Hàng (Snowflake: tham chiếu Dim_ThanhPho)
 CREATE TABLE Dim_CuaHang (
-    MaCH VARCHAR(20) PRIMARY KEY,
-    SDT VARCHAR(20),
-    MoTa NVARCHAR(255),
-    MaThanhPho VARCHAR(20) FOREIGN KEY REFERENCES Dim_ThanhPho(MaThanhPho)
+    MaCH        INT PRIMARY KEY,
+    SDT         VARCHAR(15),
+    MoTa        NVARCHAR(255),
+    MaThanhPho  INT NOT NULL FOREIGN KEY REFERENCES Dim_ThanhPho(MaThanhPho)
 );
+GO
 
--- 4. Tạo Chiều Mặt Hàng (Dim_MatHang)
+-- Chiều Mặt Hàng
 CREATE TABLE Dim_MatHang (
-    MaMH VARCHAR(20) PRIMARY KEY,
-    MoTa NVARCHAR(255),
-    KichThuoc VARCHAR(50),
-    TrongLuong DECIMAL(10,2),
-    Gia DECIMAL(15,2)
+    MaMH        INT PRIMARY KEY,
+    MoTa        NVARCHAR(255),
+    KichThuoc   NVARCHAR(50),
+    TrongLuong  DECIMAL(10,2),
+    Gia         DECIMAL(15,2)
 );
+GO
 
--- 5. Tạo Chiều Khách Hàng (Dim_KhachHang) - Đã hợp nhất thực thể
+-- Chiều Khách Hàng (hợp nhất Overlap Generalization từ IDB)
 CREATE TABLE Dim_KhachHang (
-    MaKH VARCHAR(20) PRIMARY KEY,
-    TenKH NVARCHAR(100),
-    DiaChiBuuDien NVARCHAR(200),
-    HuongDanVienDuLich NVARCHAR(100)
+    MaKH                INT PRIMARY KEY,
+    TenKH               NVARCHAR(100),
+    DiaChiBuuDien       NVARCHAR(255),       -- NULL nếu không phải KH bưu điện
+    HuongDanVienDuLich  NVARCHAR(100),       -- NULL nếu không phải KH du lịch
+    MaThanhPho          INT FOREIGN KEY REFERENCES Dim_ThanhPho(MaThanhPho)
 );
+GO
 
-
--- =========================================================================
--- PHẦN 2: KHỞI TẠO CÁC BẢNG SỰ KIỆN (FACT TABLES)
--- Chứa các độ đo kinh doanh phục vụ phân tích OLAP
--- =========================================================================
-
--- 1. Bảng Sự Kiện Đặt Hàng (Fact_DatHang)
-CREATE TABLE Fact_DatHang (
-    MaThoiGian INT FOREIGN KEY REFERENCES Dim_ThoiGian(MaThoiGian),
-    MaKH VARCHAR(20) FOREIGN KEY REFERENCES Dim_KhachHang(MaKH),
-    MaMH VARCHAR(20) FOREIGN KEY REFERENCES Dim_MatHang(MaMH),
-    MaThanhPho VARCHAR(20) FOREIGN KEY REFERENCES Dim_ThanhPho(MaThanhPho),
-    SoLuong INT,                -- Độ đo 1: Tổng số lượng mua trong tháng
-    GiaDat DECIMAL(15,2),       -- Độ đo 2: Giá mua trung bình
-    PRIMARY KEY (MaThoiGian, MaKH, MaMH, MaThanhPho)
+-- Bảng Fact: Bán Hàng
+-- Grain: 1 bản ghi = tổng mua của 1 KH với 1 mặt hàng trong 1 tháng
+CREATE TABLE Fact_BanHang (
+    MaThoiGian      INT NOT NULL FOREIGN KEY REFERENCES Dim_ThoiGian(MaThoiGian),
+    MaKH            INT NOT NULL FOREIGN KEY REFERENCES Dim_KhachHang(MaKH),
+    MaMH            INT NOT NULL FOREIGN KEY REFERENCES Dim_MatHang(MaMH),
+    SoLuong         INT NOT NULL,           -- Độ đo 1: Tổng số lượng mua trong tháng
+    TongThanhToan   DECIMAL(18,2) NOT NULL, -- Độ đo 2: Tổng tiền thanh toán
+    PRIMARY KEY (MaThoiGian, MaKH, MaMH)
 );
+GO
 
--- 2. Bảng Sự Kiện Tồn Kho (Fact_TonKho)
+-- Bảng Fact: Tồn Kho
+-- Grain: 1 bản ghi = tồn kho của 1 mặt hàng tại 1 cửa hàng vào đầu tháng
 CREATE TABLE Fact_TonKho (
-    MaThoiGian INT FOREIGN KEY REFERENCES Dim_ThoiGian(MaThoiGian),
-    MaMH VARCHAR(20) FOREIGN KEY REFERENCES Dim_MatHang(MaMH),
-    MaCH VARCHAR(20) FOREIGN KEY REFERENCES Dim_CuaHang(MaCH),
-    SoLuongTrongKho INT,        -- Độ đo 1: Tồn kho chốt vào đầu tháng
+    MaThoiGian      INT NOT NULL FOREIGN KEY REFERENCES Dim_ThoiGian(MaThoiGian),
+    MaMH            INT NOT NULL FOREIGN KEY REFERENCES Dim_MatHang(MaMH),
+    MaCH            INT NOT NULL FOREIGN KEY REFERENCES Dim_CuaHang(MaCH),
+    SoLuongTrongKho INT NOT NULL,           -- Độ đo: số lượng tồn kho đầu tháng
     PRIMARY KEY (MaThoiGian, MaMH, MaCH)
 );
+GO
 
 
 -- =========================================================================
--- PHẦN 3: SINH DỮ LIỆU MẪU ĐỂ DEMO (MOCK DATA GENERATION)
--- Thể hiện chính xác logic ETL với dữ liệu đa dạng.
--- Yêu cầu: Các bảng Dimension chứa 100 bản ghi, các bảng Fact chứa 100.000 bản ghi.
+-- PHẦN 4: QUY TRÌNH ETL - NẠP DỮ LIỆU TỪ IDB VÀO DW
+-- Trích xuất (Extract) từ IDB, Biến đổi (Transform) và Nạp (Load) vào DW
 -- =========================================================================
+USE DW;
+GO
 
--- Khai báo biến đếm
-DECLARE @i INT = 1;
+-- -----------------------------------------------------------------------
+-- ETL 4.1: Nạp Dim_ThoiGian (Auto-generated: phủ toàn bộ lịch sử IDB)
+-- Phạm vi: tháng 1/2022 đến 12/2024 = 36 tháng
+-- -----------------------------------------------------------------------
+DECLARE @year INT, @month INT, @mathoigian INT, @quy INT;
+SET @year  = 2022;
+SET @month = 1;
 
--- 1. Nạp dữ liệu Dim_ThoiGian (100 bản ghi)
-WHILE @i <= 100
+WHILE @year < 2025
 BEGIN
+    SET @mathoigian = @year * 100 + @month;
+    SET @quy = (@month + 2) / 3;
+
     INSERT INTO Dim_ThoiGian (MaThoiGian, Thang, Quy, Nam)
-    VALUES (
-        202400 + @i, 
-        ((@i - 1) % 12) + 1, 
-        (((@i - 1) % 12) / 3) + 1, 
-        2024 + ((@i - 1) / 12)
-    );
-    SET @i = @i + 1;
+    VALUES (@mathoigian, @month, @quy, @year);
+
+    SET @month = @month + 1;
+    IF @month > 12
+    BEGIN
+        SET @month = 1;
+        SET @year  = @year + 1;
+    END
 END
+GO
 
--- 2. Nạp dữ liệu Dim_ThanhPho (100 bản ghi)
-SET @i = 1;
-WHILE @i <= 100
-BEGIN
-    INSERT INTO Dim_ThanhPho (MaThanhPho, TenThanhPho, Bang, DiaChi)
-    VALUES (
-        'TP' + RIGHT('000' + CAST(@i AS VARCHAR), 3),
-        N'Thành phố ' + CAST(@i AS NVARCHAR),
-        N'Vùng ' + CAST((@i % 3) + 1 AS NVARCHAR),
-        N'Địa chỉ TP ' + CAST(@i AS NVARCHAR)
-    );
-    SET @i = @i + 1;
-END
+-- -----------------------------------------------------------------------
+-- ETL 4.2: Nạp Dim_ThanhPho (Extract từ IDB.VanPhongDaiDien)
+-- Transform: chỉ lấy MaThanhPho, TenThanhPho, Bang (bỏ DiaChi, NgayThanhLap)
+-- -----------------------------------------------------------------------
+INSERT INTO DW.dbo.Dim_ThanhPho (MaThanhPho, TenThanhPho, Bang)
+SELECT
+    MaThanhPho,
+    TenThanhPho,
+    Bang
+FROM IDB.dbo.VanPhongDaiDien;
+GO
 
--- 3. Nạp dữ liệu Dim_CuaHang (100 bản ghi)
-SET @i = 1;
-WHILE @i <= 100
-BEGIN
-    INSERT INTO Dim_CuaHang (MaCH, SDT, MoTa, MaThanhPho)
-    VALUES (
-        'CH' + RIGHT('000' + CAST(@i AS VARCHAR), 3),
-        '0900' + RIGHT('000000' + CAST(@i AS VARCHAR), 6),
-        N'Cửa hàng ' + CAST(@i AS NVARCHAR),
-        'TP' + RIGHT('000' + CAST(((@i - 1) % 100) + 1 AS VARCHAR), 3)
-    );
-    SET @i = @i + 1;
-END
+-- -----------------------------------------------------------------------
+-- ETL 4.3: Nạp Dim_CuaHang (Extract từ IDB.CuaHang)
+-- Transform: chỉ lấy các trường cần thiết, bỏ NgayKhaiTruong
+-- -----------------------------------------------------------------------
+INSERT INTO DW.dbo.Dim_CuaHang (MaCH, SDT, MoTa, MaThanhPho)
+SELECT
+    MaCH,
+    SDT,
+    MoTa,
+    MaThanhPho
+FROM IDB.dbo.CuaHang;
+GO
 
--- 4. Nạp dữ liệu Dim_MatHang (100 bản ghi)
-SET @i = 1;
-WHILE @i <= 100
-BEGIN
-    INSERT INTO Dim_MatHang (MaMH, MoTa, KichThuoc, TrongLuong, Gia)
-    VALUES (
-        'MH' + RIGHT('000' + CAST(@i AS VARCHAR), 3),
-        N'Mặt hàng ' + CAST(@i AS NVARCHAR),
-        CAST((@i % 5) + 10 AS VARCHAR) + ' inch',
-        (@i % 10) + 1.5,
-        (@i % 50) * 100000 + 500000
-    );
-    SET @i = @i + 1;
-END
+-- -----------------------------------------------------------------------
+-- ETL 4.4: Nạp Dim_MatHang (Extract từ IDB.MatHang)
+-- Transform: bỏ NgayBatDauBan (không cần trong DW)
+-- -----------------------------------------------------------------------
+INSERT INTO DW.dbo.Dim_MatHang (MaMH, MoTa, KichThuoc, TrongLuong, Gia)
+SELECT
+    MaMH,
+    MoTa,
+    KichThuoc,
+    TrongLuong,
+    Gia
+FROM IDB.dbo.MatHang;
+GO
 
--- 5. Nạp dữ liệu Dim_KhachHang (100 bản ghi)
-SET @i = 1;
-WHILE @i <= 100
-BEGIN
-    INSERT INTO Dim_KhachHang (MaKH, TenKH, DiaChiBuuDien, HuongDanVienDuLich)
-    VALUES (
-        'KH' + RIGHT('000' + CAST(@i AS VARCHAR), 3),
-        N'Khách hàng ' + CAST(@i AS NVARCHAR),
-        CASE WHEN @i % 2 = 0 THEN N'Địa chỉ bưu điện ' + CAST(@i AS NVARCHAR) ELSE NULL END,
-        CASE WHEN @i % 3 = 0 THEN N'HDV ' + CAST(@i AS NVARCHAR) ELSE NULL END
-    );
-    SET @i = @i + 1;
-END
+-- -----------------------------------------------------------------------
+-- ETL 4.5: Nạp Dim_KhachHang
+-- Transform: Xử lý Overlap Generalization bằng LEFT JOIN
+--   - KH có trong KhachHangDuLich  → HuongDanVienDuLich có giá trị
+--   - KH có trong KhachHangBuuDien → DiaChiBuuDien có giá trị
+--   - KH không thuộc loại nào      → cột tương ứng là NULL
+-- -----------------------------------------------------------------------
+INSERT INTO DW.dbo.Dim_KhachHang (MaKH, TenKH, DiaChiBuuDien, HuongDanVienDuLich, MaThanhPho)
+SELECT
+    kh.MaKH,
+    kh.TenKH,
+    bd.DiaChiBuuDien,           -- NULL nếu KH không có trong KhachHangBuuDien
+    dl.HuongDanVienDuLich,      -- NULL nếu KH không có trong KhachHangDuLich
+    kh.MaThanhPho
+FROM IDB.dbo.KhachHang      kh
+LEFT JOIN IDB.dbo.KhachHangBuuDien bd ON bd.MaKH = kh.MaKH
+LEFT JOIN IDB.dbo.KhachHangDuLich  dl ON dl.MaKH = kh.MaKH;
+GO
 
--- 6. Nạp dữ liệu Fact_DatHang (100.000 bản ghi)
--- Sử dụng CTE để sinh mảng dữ liệu lớn với hiệu suất cao
-;WITH N1(C) AS (SELECT 1 FROM (VALUES (1),(1),(1),(1),(1),(1),(1),(1),(1),(1)) AS V(X)),
-N2(C) AS (SELECT 1 FROM N1 AS A CROSS JOIN N1 AS B), 
-N3(C) AS (SELECT 1 FROM N2 AS A CROSS JOIN N2 AS B),
-N4(C) AS (SELECT 1 FROM N3 AS A CROSS JOIN N2 AS B),
-Nums(RowNumber) AS (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) FROM N4)
-INSERT INTO Fact_DatHang (MaThoiGian, MaKH, MaMH, MaThanhPho, SoLuong, GiaDat)
-SELECT TOP 100000
-    202400 + (((RowNumber - 1) % 100) + 1), 
-    'KH' + RIGHT('000' + CAST(((((RowNumber - 1) / 100) % 100) + 1) AS VARCHAR), 3),
-    'MH' + RIGHT('000' + CAST(((((RowNumber - 1) / 10000) % 10) + 1) AS VARCHAR), 3),
-    'TP' + RIGHT('000' + CAST(((((RowNumber - 1) / 100000) % 10) + 1) AS VARCHAR), 3),
-    (RowNumber % 10) + 1,
-    ((RowNumber % 50) + 1) * 100000
-FROM Nums;
+-- -----------------------------------------------------------------------
+-- ETL 4.6: Nạp Fact_BanHang
+-- Extract: IDB.DonDatHang JOIN IDB.MatHangDuocDat JOIN IDB.KhachHang
+-- Transform:
+--   + Quy đổi NgayDatHang → MaThoiGian (dạng YYYYMM)
+--   + GROUP BY (MaThoiGian, MaKH, MaMH) để tổng hợp theo tháng
+-- Load: SUM(SoLuongDat), SUM(SoLuongDat * GiaDat) → TongThanhToan
+-- -----------------------------------------------------------------------
+INSERT INTO DW.dbo.Fact_BanHang (MaThoiGian, MaKH, MaMH, SoLuong, TongThanhToan)
+SELECT
+    -- Transform: chuyển ngày đặt hàng thành mã thời gian YYYYMM
+    YEAR(d.NgayDatHang) * 100 + MONTH(d.NgayDatHang)   AS MaThoiGian,
+    d.MaKH,
+    mhdd.MaMH,
+    SUM(mhdd.SoLuongDat)                               AS SoLuong,
+    SUM(mhdd.SoLuongDat * mhdd.GiaDat)                 AS TongThanhToan
+FROM IDB.dbo.DonDatHang       d
+JOIN IDB.dbo.MatHangDuocDat   mhdd ON mhdd.MaDon = d.MaDon
+GROUP BY
+    YEAR(d.NgayDatHang) * 100 + MONTH(d.NgayDatHang),
+    d.MaKH,
+    mhdd.MaMH;
+GO
 
--- 7. Nạp dữ liệu Fact_TonKho (100.000 bản ghi)
-;WITH N1(C) AS (SELECT 1 FROM (VALUES (1),(1),(1),(1),(1),(1),(1),(1),(1),(1)) AS V(X)),
-N2(C) AS (SELECT 1 FROM N1 AS A CROSS JOIN N1 AS B), 
-N3(C) AS (SELECT 1 FROM N2 AS A CROSS JOIN N2 AS B),
-N4(C) AS (SELECT 1 FROM N3 AS A CROSS JOIN N2 AS B),
-Nums(RowNumber) AS (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) FROM N4)
-INSERT INTO Fact_TonKho (MaThoiGian, MaMH, MaCH, SoLuongTrongKho)
-SELECT TOP 100000
-    202400 + (((RowNumber - 1) % 100) + 1),
-    'MH' + RIGHT('000' + CAST(((((RowNumber - 1) / 100) % 100) + 1) AS VARCHAR), 3),
-    'CH' + RIGHT('000' + CAST(((((RowNumber - 1) / 10000) % 10) + 1) AS VARCHAR), 3),
-    (RowNumber % 500) + 10
-FROM Nums;
+-- -----------------------------------------------------------------------
+-- ETL 4.7: Nạp Fact_TonKho
+-- Extract: IDB.MatHangDuocLuuTru
+-- Transform:
+--   + Quy đổi NgayCapNhatTonKho → MaThoiGian (YYYYMM)
+--   + Lấy SoLuongTrongKho cuối cùng trong mỗi tháng (MAX date per group)
+-- Load: snapshot tồn kho đầu/cuối tháng
+-- -----------------------------------------------------------------------
+INSERT INTO DW.dbo.Fact_TonKho (MaThoiGian, MaMH, MaCH, SoLuongTrongKho)
+SELECT
+    YEAR(luu.NgayCapNhatTonKho) * 100 + MONTH(luu.NgayCapNhatTonKho) AS MaThoiGian,
+    luu.MaMH,
+    luu.MaCuaHang                                                     AS MaCH,
+    luu.SoLuongTrongKho
+FROM IDB.dbo.MatHangDuocLuuTru luu
+INNER JOIN (
+    -- Lấy bản ghi mới nhất trong mỗi tháng cho từng cặp (MaMH, MaCuaHang)
+    SELECT
+        MaMH,
+        MaCuaHang,
+        YEAR(NgayCapNhatTonKho) * 100 + MONTH(NgayCapNhatTonKho) AS MaThoiGian,
+        MAX(NgayCapNhatTonKho) AS NgayMoiNhat
+    FROM IDB.dbo.MatHangDuocLuuTru
+    GROUP BY MaMH, MaCuaHang,
+             YEAR(NgayCapNhatTonKho) * 100 + MONTH(NgayCapNhatTonKho)
+) latest ON luu.MaMH           = latest.MaMH
+         AND luu.MaCuaHang      = latest.MaCuaHang
+         AND luu.NgayCapNhatTonKho = latest.NgayMoiNhat;
+GO
+
+
+-- =========================================================================
+-- PHẦN 5: KIỂM TRA KẾT QUẢ SAU ETL
+-- =========================================================================
+USE DW;
+GO
+
+SELECT 'Dim_ThoiGian'  AS Bang, COUNT(*) AS SoBanGhi FROM Dim_ThoiGian  UNION ALL
+SELECT 'Dim_ThanhPho'  AS Bang, COUNT(*) AS SoBanGhi FROM Dim_ThanhPho  UNION ALL
+SELECT 'Dim_CuaHang'   AS Bang, COUNT(*) AS SoBanGhi FROM Dim_CuaHang   UNION ALL
+SELECT 'Dim_MatHang'   AS Bang, COUNT(*) AS SoBanGhi FROM Dim_MatHang   UNION ALL
+SELECT 'Dim_KhachHang' AS Bang, COUNT(*) AS SoBanGhi FROM Dim_KhachHang UNION ALL
+SELECT 'Fact_BanHang'  AS Bang, COUNT(*) AS SoBanGhi FROM Fact_BanHang  UNION ALL
+SELECT 'Fact_TonKho'   AS Bang, COUNT(*) AS SoBanGhi FROM Fact_TonKho;
+GO
 ```
-
-
